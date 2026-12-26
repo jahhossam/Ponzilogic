@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGENT LAB 2.1 — Transparent Accounting Simulator</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#18202b;background:#f4f6f8}
+*{box-sizing:border-box}body{margin:0}header{background:#111827;color:white;padding:22px 16px}
+main{max-width:1120px;margin:auto;padding:16px}h1{margin:0 0 6px;font-size:24px}header p{margin:0;color:#cbd5e1}
+.panel{background:white;border:1px solid #dce2e8;border-radius:12px;padding:16px;margin:0 0 14px}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}
+label{display:block;font-size:13px;font-weight:650;color:#475569}input{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;margin-top:5px;font:inherit}
+button{background:#111827;color:white;border:0;border-radius:8px;padding:11px 16px;font:inherit;font-weight:700;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}.secondary{background:#e8edf3;color:#172033}
+.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}
+.metric{background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:12px}.metric small{display:block;color:#64748b}.metric strong{display:block;font-size:19px;margin-top:4px;overflow-wrap:anywhere}
+.tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}.tabs button{padding:8px 12px}.tabs button.active{background:#2563eb}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:650px}th,td{text-align:left;padding:8px;border-bottom:1px solid #e5e7eb;white-space:nowrap}th{background:#f8fafc;position:sticky;top:0}
+.tablewrap{overflow:auto;max-height:430px;border:1px solid #e5e7eb;border-radius:8px}
+.hint{color:#64748b;font-size:13px}.status{margin-top:10px;color:#334155;font-size:14px;min-height:20px}
+canvas{width:100%;height:250px;display:block}.hidden{display:none}.warning{color:#9a3412}.ok{color:#166534}
+@media(max-width:520px){h1{font-size:21px}.panel{padding:12px}main{padding:10px}.metric strong{font-size:17px}}
+</style>
+</head>
+<body>
+<header><h1>AGENT LAB 2.1</h1><p>Daily Monte Carlo simulation · participant ledgers · transparent accounting · forensic checks</p></header>
+<main>
+<section class="panel">
+<h2>Simulation settings</h2>
+<div class="controls">
+<label>Participants<input id="agents" type="number" min="20" max="1000" value="200"></label>
+<label>Days<input id="days" type="number" min="30" max="365" value="180"></label>
+<label>Opening capital (UGX)<input id="capital" type="number" min="0" step="1000000" value="200000000"></label>
+<label>Monthly operating cost (UGX)<input id="opex" type="number" min="0" step="100000" value="8500000"></label>
+<label>Prepaid service price (UGX)<input id="price" type="number" min="1000" step="1000" value="30000"></label>
+</div>
+<div class="actions"><button id="run">Run 100 trials</button><button class="secondary" id="exportSummary" disabled>Export trial summaries</button><button class="secondary" id="exportParticipants" disabled>Export Trial 1 participants</button><button class="secondary" id="exportTransactions" disabled>Export Trial 1 transactions</button></div>
+<div id="status" class="status">Ready. Set parameters, then run the simulation.</div>
+</section>
+<section class="panel"><h2>Results overview</h2><div class="metrics" id="metrics"><div class="metric"><small>Status</small><strong>Not run</strong></div></div><p class="hint">Cash is separate from prepaid liabilities. A pending withdrawal claim remains part of the participant's verified wallet until it is actually paid.</p></section>
+<section class="panel"><h2>Daily cash and liability profile — Trial 1</h2><canvas id="chart" width="1000" height="250"></canvas><p class="hint" id="chartHint">Run the simulation to generate the chart.</p></section>
+<section class="panel">
+<div class="tabs">
+<button class="active" data-tab="participants">Participants</button><button class="secondary" data-tab="transactions">Transactions</button><button class="secondary" data-tab="daily">Daily reconciliation</button><button class="secondary" data-tab="forensics">Forensics</button>
+</div>
+<div id="participants"><h3>Trial 1 participant ledger</h3><div class="tablewrap"><table id="participantTable"></table></div></div>
+<div id="transactions" class="hidden"><h3>Trial 1 transaction journal</h3><p class="hint" id="txHint"></p><div class="tablewrap"><table id="transactionTable"></table></div></div>
+<div id="daily" class="hidden"><h3>Trial 1 daily reconciliation</h3><div class="tablewrap"><table id="dailyTable"></table></div></div>
+<div id="forensics" class="hidden"><h3>Forensic findings across 100 trials</h3><div class="tablewrap"><table id="forensicTable"></table></div></div>
+</section>
+<section class="panel"><h3>Model boundaries</h3><p class="hint">This is a transparent, participant-protection accounting model, not a recruitment or payout-optimization tool. It uses a fixed ring network for simple social exposure modelling. Purchases create prepaid liabilities; service consumption recognizes earned revenue; paid withdrawals reduce both cash and liabilities. Displayed-balance anomalies never alter verified balances.</p></section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const fmt=n=>'UGX '+Math.round(n).toLocaleString('en-US');
+const pct=n=>(100*n).toFixed(1)+'%';
+function rng(seed){let x=seed>>>0;return()=>{x+=0x6D2B79F5;let t=x;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296}}
+function csvDownload(name,rows){if(!rows.length)return;const esc=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=rows.map(r=>r.map(esc).join(',')).join('\r\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url)}
+function runTrial(seed,cfg,keep){
+ const rand=rng(seed),N=cfg.agents,D=cfg.days,agents=[],journal=[],daily=[],findings=[];
+ let cash=cfg.capital,txid=0,exposureCount=0,cashJournal=0,liabJournal=0;
+ const tx=(day,agent,type,amount,detail)=>{
+  journal.push({id:++txid,day,agent,type,amount,detail});
+  if(type==='opening_capital'||type==='prepaid_purchase')cashJournal+=amount;
+  if(type==='withdrawal_paid'||type==='operating_cost')cashJournal-=amount;
+  if(type==='prepaid_purchase')liabJournal+=amount;
+  if(type==='service_consumption'||type==='withdrawal_paid')liabJournal-=amount;
+ };
+ tx(0,'AGENCY','opening_capital',cfg.capital,'Initial funding; not customer revenue');
+ for(let i=0;i<N;i++)agents.push({id:'P'+String(i+1).padStart(4,'0'),aware:rand()<.02,awareDay:rand()<.02?0:null,exposures:0,wallet:0,deposits:0,consumed:0,withdrawals:0,pending:0,claimDay:null,claimType:'',displayError:0,daysAware:0});
+ const neighbors=i=>[(i+N-1)%N,(i+1)%N];
+ for(let day=1;day<=D;day++){
+  const awareAtStart=agents.filter(a=>a.aware).length/N;
+  // Exposure is an auditable, fixed-ring diffusion proxy, not a recruitment optimizer.
+  const newly=[];
+  for(let i=0;i<N;i++){const a=agents[i];if(a.aware)continue;const near=neighbors(i).filter(j=>agents[j].aware).length;if(near&&rand()<Math.min(.12,.012*near)){newly.push(i)}}
+  for(const i of newly){const a=agents[i];a.aware=true;a.awareDay=day;a.exposures++ ;exposureCount++;tx(day,a.id,'social_exposure',0,'Became aware through fixed ring network');}
+  for(let i=0;i<N;i++){
+   const a=agents[i];if(a.aware)a.daysAware++;
+   if(a.aware&&a.wallet===0&&a.deposits===0&&rand()<.0015){a.wallet+=cfg.price;a.deposits+=cfg.price;cash+=cfg.price;tx(day,a.id,'prepaid_purchase',cfg.price,'Prepaid service purchase');}
+   if(a.wallet>0&&a.pending===0){
+    const use=Math.min(a.wallet,cfg.price/30);if(use>0){a.wallet-=use;a.consumed+=use;tx(day,a.id,'service_consumption',use,'Daily prepaid service consumed');}
+    if(a.wallet>0&&rand()<.0012){a.pending=a.wallet;a.claimDay=day;a.claimType='withdrawal';tx(day,a.id,'withdrawal_requested',a.pending,'Request logged; no cash or liability movement');}
+   }
+   if(a.pending>0&&cash>=a.pending&&rand()<.22){const amount=a.pending;cash-=amount;a.wallet-=amount;a.withdrawals+=amount;a.pending=0;tx(day,a.id,'withdrawal_paid',amount,'Claim paid; cash and prepaid liability reduced');}
+   if(a.deposits>0&&a.displayError===0&&rand()<.00012){a.displayError=Math.max(1000,Math.round(a.wallet*(.15+rand()*.85)));findings.push({day,participant:a.id,type:'Displayed balance differs from verified balance',amount:a.displayError,severity:'Warning'});}
+  }
+  if(day%30===0){cash-=cfg.opex;tx(day,'AGENCY','operating_cost',cfg.opex,'Monthly operating expense');}
+  const liability=agents.reduce((s,a)=>s+a.wallet,0);
+  const claims=agents.reduce((s,a)=>s+a.pending,0);
+  const cashVariance=cash-cashJournal,liabilityVariance=liability-liabJournal;
+  daily.push({day,cash,liability,claims,net:cash-liability,cashVariance,liabilityVariance,aware:agents.filter(a=>a.aware).length});
+  if(Math.abs(cashVariance)>.01)findings.push({day,participant:'SYSTEM',type:'Cash reconciliation variance',amount:cashVariance,severity:'Critical'});
+  if(Math.abs(liabilityVariance)>.01)findings.push({day,participant:'SYSTEM',type:'Prepaid liability reconciliation variance',amount:liabilityVariance,severity:'Critical'});
+ }
+ const liability=agents.reduce((s,a)=>s+a.wallet,0),claims=agents.reduce((s,a)=>s+a.pending,0);
+ const deposits=agents.reduce((s,a)=>s+a.deposits,0),consumed=agents.reduce((s,a)=>s+a.consumed,0),withdrawals=agents.reduce((s,a)=>s+a.withdrawals,0);
+ return {summary:{trial:seed,cash,liability,claims,net:cash-liability,deposits,consumed,withdrawals,exposed:agents.filter(a=>a.aware).length,exposureCount,findings:findings.length,critical:findings.filter(f=>f.severity==='Critical').length},agents,journal,daily,findings};
+}
+let latest=null;
+function table(id,headers,rows){const el=$(id);el.innerHTML='<thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(v=>'<td>'+String(v??'')+'</td>').join('')+'</tr>').join('')+'</tbody>'}
+function drawChart(daily){const c=$('chart'),ctx=c.getContext('2d'),w=c.width,h=c.height;ctx.clearRect(0,0,w,h);ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);if(!daily.length)return;const vals=daily.flatMap(x=>[x.cash,x.liability]),min=Math.min(0,...vals),max=Math.max(1,...vals),x=i=>48+i/(daily.length-1||1)*(w-70),y=v=>h-25-(v-min)/(max-min||1)*(h-45);ctx.strokeStyle='#e2e8f0';ctx.lineWidth=1;for(let j=0;j<5;j++){let yy=20+j*(h-45)/4;ctx.beginPath();ctx.moveTo(45,yy);ctx.lineTo(w-15,yy);ctx.stroke()}[[d=>d.cash,'#2563eb'],[d=>d.liability,'#ea580c']].forEach(([get,color])=>{ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=3;daily.forEach((d,i)=>{let xx=x(i),yy=y(get(d));i?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy)});ctx.stroke()});ctx.fillStyle='#2563eb';ctx.fillText('Cash',55,14);ctx.fillStyle='#ea580c';ctx.fillText('Prepaid liabilities',115,14)}
+function render(results){
+ const sums=results.map(x=>x.summary),sorted=k=>sums.map(s=>s[k]).sort((a,b)=>a-b),med=k=>{let a=sorted(k);return(a[49]+a[50])/2};
+ $('metrics').innerHTML=[['Median ending cash',fmt(med('cash'))],['Median prepaid liabilities',fmt(med('liability'))],['Median net position',fmt(med('net'))],['Trials with negative cash',sums.filter(s=>s.cash<0).length+'/100'],['Total actual withdrawals (median)',fmt(med('withdrawals'))],['Outstanding claims (median)',fmt(med('claims'))],['Median exposed participants',Math.round(med('exposed'))],['Critical reconciliation findings',sums.reduce((a,s)=>a+s.critical,0)]].map(([k,v])=>'<div class="metric"><small>'+k+'</small><strong>'+v+'</strong></div>').join('');
+ const t=results[0];drawChart(t.daily);$('chartHint').textContent='Trial 1 · '+t.daily.length+' daily observations. Blue = cash; orange = prepaid liabilities.';
+ table('participantTable',['Participant','Aware day','Exposure events','Deposits','Service consumed','Withdrawals paid','Verified wallet','Displayed wallet','Outstanding claim'],t.agents.map(a=>[a.id,a.awareDay??'Not aware',a.exposures,fmt(a.deposits),fmt(a.consumed),fmt(a.withdrawals),fmt(a.wallet),fmt(a.wallet+a.displayError),fmt(a.pending)]));
+ const visible=t.journal.slice(0,1200);table('transactionTable',['TX ID','Day','Participant','Type','Amount','Description'],visible.map(x=>[x.id,x.day,x.agent,x.type,fmt(x.amount),x.detail]));$('txHint').textContent='Showing '+visible.length+' of '+t.journal.length.toLocaleString()+' transactions. Export for the complete journal.';
+ table('dailyTable',['Day','Cash','Prepaid liabilities','Pending claims','Net position','Cash variance','Liability variance','Aware participants'],t.daily.map(d=>[d.day,fmt(d.cash),fmt(d.liability),fmt(d.claims),fmt(d.net),fmt(d.cashVariance),fmt(d.liabilityVariance),d.aware]));
+ table('forensicTable',['Trial','Day','Participant','Finding','Amount','Severity'],results.flatMap((r,i)=>r.findings.map(f=>[i+1,f.day,f.participant,f.type,fmt(f.amount),f.severity])));
+ $('exportSummary').disabled=$('exportParticipants').disabled=$('exportTransactions').disabled=false;
+}
+$('run').addEventListener('click',()=>{
+ const cfg={agents:Math.max(20,Math.min(1000,Number($('agents').value)||200)),days:Math.max(30,Math.min(365,Number($('days').value)||180)),capital:Math.max(0,Number($('capital').value)||0),opex:Math.max(0,Number($('opex').value)||0),price:Math.max(1000,Number($('price').value)||30000)};
+ $('run').disabled=true;$('run').textContent='Running…';$('status').textContent='Running 100 trials. Keep this page open.';
+ setTimeout(()=>{try{const results=[];for(let i=0;i<100;i++){results.push(runTrial(20261226+i*7919,cfg));if(i%10===0)$('status').textContent='Completed '+i+' of 100 trials…'}latest=results;render(results);$('status').textContent='Complete: 100 trials × '+cfg.days+' days × '+cfg.agents+' participants. Results are reproducible for the same settings.';$('status').className='status ok'}catch(e){console.error(e);$('status').textContent='Simulation failed: '+e.message;$('status').className='status warning'}finally{$('run').disabled=false;$('run').textContent='Run 100 trials'}},40);
+});
+$('exportSummary').addEventListener('click',()=>{if(!latest)return;csvDownload('agent-lab-trial-summaries.csv',[Object.keys(latest[0].summary),...latest.map(r=>Object.values(r.summary))])});
+$('exportParticipants').addEventListener('click',()=>{if(!latest)return;const a=latest[0].agents;csvDownload('agent-lab-trial-1-participants.csv',[['id','aware_day','exposures','deposits','service_consumed','withdrawals_paid','verified_wallet','displayed_wallet','outstanding_claim'],...a.map(x=>[x.id,x.awareDay,x.exposures,x.deposits,x.consumed,x.withdrawals,x.wallet,x.wallet+x.displayError,x.pending])])});
+$('exportTransactions').addEventListener('click',()=>{if(!latest)return;const j=latest[0].journal;csvDownload('agent-lab-trial-1-transactions.csv',[['id','day','participant','type','amount','detail'],...j.map(x=>[x.id,x.day,x.agent,x.type,x.amount,x.detail])])});
+document.querySelectorAll('[data-tab]').forEach(btn=>btn.addEventListener('click',()=>{document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b===btn);b.classList.toggle('secondary',b!==btn)});['participants','transactions','daily','forensics'].forEach(id=>$(id).classList.toggle('hidden',id!==btn.dataset.tab))}));
+</script>
+</body></html>
